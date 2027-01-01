@@ -1,10 +1,15 @@
 # hydro_launcher.py
-# Hydro Client — Frostium-style Minecraft: Java Edition launcher.
-# Requires: hydro_versions.py, hydro_auth.py in the same folder.
+# Hydro Client — Frostium-style Minecraft: Java Edition launcher
+# Animated waterfall background, glass buttons, centered Play button,
+# working Microsoft device-code sign-in.
+#
+# Requires: pip install pillow
+# Also needs: hydro_versions.py, hydro_auth.py in the same folder.
 
-import os, sys, json, threading, subprocess, shutil
+import os, sys, json, math, random, threading, subprocess, shutil
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
+from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
 from hydro_versions import (
     VersionInstaller, install_fabric, extract_natives, current_platform,
@@ -17,17 +22,20 @@ CONFIG_FILE   = "hydro_config.json"
 BASE_DIR      = os.path.join(os.path.expanduser("~"), ".hydroclient")
 INSTANCES_DIR = os.path.join(BASE_DIR, "instances")
 
-# Frostium-like palette
-BG       = "#0b1220"
-PANEL    = "#111a2e"
-PANEL2   = "#16233d"
-ACCENT   = "#22d3ee"
-ACCENT2  = "#0ea5e9"
-TEXT     = "#e6f1ff"
-MUTED    = "#7c8db5"
-SUCCESS  = "#34d399"
-DANGER   = "#f87171"
-WARN     = "#fbbf24"
+# ---- palette (deep water) ----
+BG_TOP     = (8, 20, 40)       # deep navy at top
+BG_BOTTOM  = (3, 10, 24)       # almost black at bottom
+WATER_HI   = (120, 210, 255)   # waterfall highlight
+WATER_MID  = (40, 140, 210)    # waterfall mid
+WATER_LO   = (12, 60, 110)     # waterfall shadow
+GLASS_TINT = (180, 220, 255)   # glass button tint
+GLASS_EDGE = (230, 245, 255)   # glass button edge highlight
+TEXT_MAIN  = "#eaf6ff"
+TEXT_MUTED = "#8fb4d6"
+ACCENT     = "#22d3ee"
+SUCCESS    = "#34d399"
+DANGER     = "#f87171"
+WARN       = "#fbbf24"
 
 DEFAULT_CONFIG = {
     "java_path": "java",
@@ -36,17 +44,254 @@ DEFAULT_CONFIG = {
     "last_instance": None,
     "instances": {},
     "fps_preset": "Balanced",
-    "account": None,        # {username, uuid, access_token, refresh_token}
+    "account": None,
 }
 
 
+# ============================================================
+#  GLASS BUTTON (anti-aliased, alpha-blended rounded rect)
+# ============================================================
+class GlassButton(tk.Label):
+    """
+    A glass-looking button rendered on a Pillow image and shown via a Label.
+    Supports hover, press, disabled states. No jagged edges — drawn at 4x
+    supersampling then downscaled.
+    """
+    def __init__(self, parent, text, command, width=200, height=52,
+                 font=("Segoe UI", 12, "bold"), accent=False, **kw):
+        super().__init__(parent, bg="#000000", bd=0, highlightthickness=0,
+                         **kw)
+        self._text = text
+        self._command = command
+        self._w = width
+        self._h = height
+        self._font = font
+        self._accent = accent
+        self._state = "normal"
+        self._hover = False
+        self._pressed = False
+        self._img = None
+
+        self._render()
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def _on_enter(self, _): self._hover = True; self._render()
+    def _on_leave(self, _): self._hover = False; self._pressed = False; self._render()
+    def _on_press(self, _):
+        if self._state == "normal":
+            self._pressed = True; self._render()
+    def _on_release(self, _):
+        was = self._pressed
+        self._pressed = False
+        self._render()
+        if was and self._state == "normal" and self._command:
+            self._command()
+
+    def set_state(self, state):
+        self._state = state
+        self._render()
+
+    def set_text(self, text):
+        self._text = text
+        self._render()
+
+    def _render(self):
+        S = 4  # supersample
+        W, H = self._w * S, self._h * S
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+
+        radius = H // 2  # pill
+
+        # base tint depends on state
+        if self._accent:
+            base_a = 180 if self._hover else 150
+            base_col = (34, 211, 238, base_a)
+            edge_col = (220, 250, 255, 230)
+        else:
+            base_a = 120 if self._hover else 90
+            base_col = (*GLASS_TINT, base_a)
+            edge_col = (*GLASS_EDGE, 200 if self._hover else 150)
+        if self._pressed:
+            base_col = (*base_col[:3], min(255, base_col[3] + 40))
+        if self._state != "normal":
+            base_col = (150, 170, 190, 60)
+            edge_col = (150, 170, 190, 100)
+
+        # soft outer glow
+        glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow)
+        gd.rounded_rectangle([S*2, S*2, W-S*2, H-S*2], radius,
+                             fill=(120, 200, 255, 40))
+        glow = glow.filter(ImageFilter.GaussianBlur(S*3))
+        img = Image.alpha_composite(img, glow)
+        d = ImageDraw.Draw(img)
+
+        # body
+        d.rounded_rectangle([S, S, W-S, H-S], radius, fill=base_col)
+
+        # top highlight
+        hi = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        hd = ImageDraw.Draw(hi)
+        hd.rounded_rectangle([S*2, S*2, W-S*2, H//2], radius,
+                             fill=(255, 255, 255, 45))
+        hi = hi.filter(ImageFilter.GaussianBlur(S*2))
+        img = Image.alpha_composite(img, hi)
+        d = ImageDraw.Draw(img)
+
+        # edge
+        d.rounded_rectangle([S, S, W-S, H-S], radius,
+                            outline=edge_col, width=max(1, S//2))
+
+        img = img.resize((self._w, self._h), Image.LANCZOS)
+        self._img = ImageTk.PhotoImage(img)
+        self.configure(image=self._img, bg=BG_BOTTOM and "#06101e")
+        # text drawn by tk so font rendering is crisp
+        self.configure(text=self._text, compound="center",
+                       fg=("#04121f" if self._accent else TEXT_MAIN),
+                       font=self._font)
+
+
+# ============================================================
+#  WATERFALL BACKGROUND
+# ============================================================
+class Waterfall(tk.Canvas):
+    """
+    Smooth animated waterfall: layered translucent columns of falling water
+    with mist and drifting spray. Drawn to a Pillow image each frame and
+    shown via ImageTk, so edges are anti-aliased (no pixelation).
+    """
+    def __init__(self, parent, **kw):
+        super().__init__(parent, bd=0, highlightthickness=0, **kw)
+        self.w = 1; self.h = 1
+        self.t = 0.0
+        self._img = None
+        self._photo = None
+        self._running = True
+        self._particles = []      # water streaks
+        self._mist = []           # soft mist blobs
+        self.bind("<Configure>", self._on_resize)
+        self.after(50, self._tick)
+
+    def _on_resize(self, e):
+        self.w, self.h = e.width, e.height
+        self._init_particles()
+
+    def _init_particles(self):
+        n = max(40, self.w // 12)
+        self._particles = [self._new_streak(random_y=True) for _ in range(n)]
+        self._mist = [
+            {"x": random.uniform(0, self.w),
+             "y": random.uniform(self.h*0.55, self.h*1.05),
+             "r": random.uniform(50, 140),
+             "a": random.uniform(20, 55),
+             "dx": random.uniform(-8, 8),
+             "dy": random.uniform(10, 24)}
+            for _ in range(14)
+        ]
+
+    def _new_streak(self, random_y=False):
+        return {
+            "x": random.uniform(0, max(1, self.w)),
+            "y": random.uniform(-self.h, 0) if not random_y
+                 else random.uniform(0, self.h),
+            "len": random.uniform(18, 70),
+            "speed": random.uniform(260, 620),
+            "width": random.uniform(1.0, 3.5),
+            "alpha": random.uniform(40, 130),
+        }
+
+    def _tick(self):
+        if not self._running:
+            return
+        self.t += 0.016
+        self._draw()
+        self.after(16, self._tick)
+
+    def _draw(self):
+        if self.w < 2 or self.h < 2:
+            return
+        W, H = self.w, self.h
+
+        # --- vertical gradient (deep water -> black) ---
+        grad = Image.new("RGB", (1, H))
+        gpx = grad.load()
+        for y in range(H):
+            t = y / max(1, H - 1)
+            r = int(BG_TOP[0]*(1-t) + BG_BOTTOM[0]*t)
+            g = int(BG_TOP[1]*(1-t) + BG_BOTTOM[1]*t)
+            b = int(BG_TOP[2]*(1-t) + BG_BOTTOM[2]*t)
+            gpx[0, y] = (r, g, b)
+        img = grad.resize((W, H)).convert("RGBA")
+
+        # --- waterfall column (soft vertical band in center) ---
+        col = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        cd = ImageDraw.Draw(col)
+        cx = W // 2
+        band_w = max(120, int(W * 0.42))
+        # shimmering width
+        shimmer = 6 * math.sin(self.t * 1.3)
+        half = int(band_w / 2 + shimmer)
+        for i in range(half, 0, -8):
+            a = int(18 * (1 - i / half))
+            cd.rectangle([cx - i, 0, cx + i, H],
+                         fill=(*WATER_MID, a))
+        col = col.filter(ImageFilter.GaussianBlur(24))
+        img = Image.alpha_composite(img, col)
+
+        # --- falling streaks ---
+        streak_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(streak_layer)
+        dt = 0.016
+        for p in self._particles:
+            p["y"] += p["speed"] * dt
+            p["x"] += math.sin(self.t*2 + p["y"]*0.01) * 6 * dt
+            if p["y"] > H + p["len"]:
+                p.update(self._new_streak(random_y=False))
+            x0 = p["x"]; y0 = p["y"]; y1 = p["y"] + p["len"]
+            # color gets brighter toward center, fades at top
+            edge = 1 - min(1, abs(x0 - cx) / max(1, half))
+            a = int(p["alpha"] * (0.5 + 0.5*edge))
+            c = WATER_HI if edge > 0.5 else WATER_MID
+            sd.line([x0, y0, x0, y1], fill=(*c, a), width=max(1, int(p["width"])))
+        streak_layer = streak_layer.filter(ImageFilter.GaussianBlur(0.8))
+        img = Image.alpha_composite(img, streak_layer)
+
+        # --- mist at bottom ---
+        mist_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        md = ImageDraw.Draw(mist_layer)
+        for m in self._mist:
+            m["x"] += m["dx"] * dt
+            m["y"] += m["dy"] * dt
+            if m["y"] - m["r"] > H:
+                m["y"] = H + m["r"] * 0.4
+                m["x"] = random.uniform(0, W)
+            if m["x"] < -m["r"] or m["x"] > W + m["r"]:
+                m["x"] = random.uniform(0, W)
+            md.ellipse([m["x"]-m["r"], m["y"]-m["r"]*0.5,
+                        m["x"]+m["r"], m["y"]+m["r"]*0.5],
+                       fill=(210, 240, 255, int(m["a"])))
+        mist_layer = mist_layer.filter(ImageFilter.GaussianBlur(28))
+        img = Image.alpha_composite(img, mist_layer)
+
+        self._photo = ImageTk.PhotoImage(img)
+        self.delete("all")
+        self.create_image(0, 0, image=self._photo, anchor="nw")
+
+
+# ============================================================
+#  MAIN LAUNCHER WINDOW
+# ============================================================
 class HydroLauncher(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME} — {VERSION}")
-        self.geometry("1000x660")
-        self.minsize(940, 620)
-        self.configure(bg=BG)
+        self.geometry("1100x720")
+        self.minsize(960, 640)
+        self.configure(bg="#06101e")
 
         self.cfg = self.load_config()
         self.selected_instance = self.cfg.get("last_instance")
@@ -54,14 +299,18 @@ class HydroLauncher(tk.Tk):
         self._installing = False
 
         os.makedirs(INSTANCES_DIR, exist_ok=True)
-        self.build_ui()
+
+        # background canvas fills the whole window
+        self.bg = Waterfall(self)
+        self.bg.place(x=0, y=0, relwidth=1, relheight=1)
+
+        self._build_overlay()
         self.refresh_instances()
         self.fetch_manifest_async()
 
         if self.cfg.get("account"):
             self.user_var.set(self.cfg["account"]["username"])
-            self.set_status(f"Signed in as {self.cfg['account']['username']}.",
-                            SUCCESS)
+            self._show_signed_in(self.cfg["account"])
 
     # ---------- config ----------
     def load_config(self):
@@ -84,166 +333,132 @@ class HydroLauncher(tk.Tk):
         except Exception:
             pass
 
-    # ---------- UI ----------
-    def build_ui(self):
-        header = tk.Frame(self, bg=BG, height=84)
-        header.pack(fill="x", padx=22, pady=(16, 6))
-        tk.Label(header, text="💧", font=("Segoe UI Emoji", 32),
-                 bg=BG, fg=ACCENT).pack(side="left")
-        tb = tk.Frame(header, bg=BG); tb.pack(side="left", padx=(10, 0))
-        tk.Label(tb, text="HYDRO", font=("Segoe UI", 24, "bold"),
-                 bg=BG, fg=TEXT).pack(anchor="w")
-        tk.Label(tb, text="CLIENT", font=("Segoe UI", 11, "bold"),
-                 bg=BG, fg=ACCENT).pack(anchor="w")
-        tk.Label(header, text=VERSION, font=("Segoe UI", 9),
-                 bg=BG, fg=MUTED).pack(side="right", anchor="s", pady=10)
-        tk.Frame(self, bg=PANEL2, height=1).pack(fill="x", padx=22)
+    # ---------- overlay UI (on top of waterfall) ----------
+    def _build_overlay(self):
+        # top bar: logo left, version right
+        top = tk.Frame(self, bg="#06101e")
+        top.place(x=24, y=18, relwidth=1.0, width=-48, height=46)
 
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=22, pady=14)
+        tk.Label(top, text="💧", font=("Segoe UI Emoji", 22),
+                 bg="#06101e", fg=ACCENT).pack(side="left")
+        tb = tk.Frame(top, bg="#06101e"); tb.pack(side="left", padx=(8, 0))
+        tk.Label(tb, text="HYDRO", font=("Segoe UI", 16, "bold"),
+                 bg="#06101e", fg=TEXT_MAIN).pack(anchor="w")
+        tk.Label(tb, text="CLIENT", font=("Segoe UI", 9, "bold"),
+                 bg="#06101e", fg=ACCENT).pack(anchor="w")
 
-        left = tk.Frame(body, bg=PANEL, highlightbackground=PANEL2,
-                        highlightthickness=1, width=270)
-        left.pack(side="left", fill="y", padx=(0, 8))
-        left.pack_propagate(False)
-        self.build_left(left)
+        tk.Label(top, text=VERSION, font=("Segoe UI", 9),
+                 bg="#06101e", fg=TEXT_MUTED).pack(side="right", anchor="s",
+                                                    pady=8)
 
-        center = tk.Frame(body, bg=PANEL, highlightbackground=PANEL2,
-                          highlightthickness=1)
-        center.pack(side="left", fill="both", expand=True, padx=8)
-        self.build_center(center)
+        # ---- CENTER column: instance + PLAY ----
+        self.center = tk.Frame(self, bg="#06101e")
+        self.center.place(relx=0.5, rely=0.5, anchor="center")
 
-        right = tk.Frame(body, bg=PANEL, highlightbackground=PANEL2,
-                         highlightthickness=1, width=300)
-        right.pack(side="right", fill="y", padx=(8, 0))
-        right.pack_propagate(False)
-        self.build_right(right)
+        self.big_title = tk.Label(self.center, text="No instance selected",
+                                  font=("Segoe UI", 26, "bold"),
+                                  bg="#06101e", fg=TEXT_MAIN)
+        self.big_title.pack(pady=(0, 4))
+        self.subtitle = tk.Label(self.center, text="Create or pick an instance.",
+                                 font=("Segoe UI", 11),
+                                 bg="#06101e", fg=TEXT_MUTED)
+        self.subtitle.pack(pady=(0, 26))
 
+        # PLAY button — dead center, glass + accent
+        self.play_btn = GlassButton(
+            self.center, "▶   PLAY", self.on_launch,
+            width=280, height=72, font=("Segoe UI", 18, "bold"),
+            accent=True)
+        self.play_btn.pack()
+
+        # status under Play
         self.status_var = tk.StringVar(value="Ready.")
-        status = tk.Frame(self, bg=PANEL, height=30)
-        status.pack(fill="x", side="bottom")
-        self.status_label = tk.Label(status, textvariable=self.status_var,
-                                     bg=PANEL, fg=MUTED,
-                                     font=("Segoe UI", 9), anchor="w")
-        self.status_label.pack(fill="x", padx=22, pady=6)
+        self.status_label = tk.Label(self.center, textvariable=self.status_var,
+                                     font=("Segoe UI", 9),
+                                     bg="#06101e", fg=TEXT_MUTED)
+        self.status_label.pack(pady=(16, 0))
 
-    # ========== LEFT ==========
-    def build_left(self, parent):
-        tk.Label(parent, text="INSTANCES", font=("Segoe UI", 10, "bold"),
-                 bg=PANEL, fg=ACCENT).pack(anchor="w", padx=16, pady=(14, 2))
-        tk.Label(parent, text="Pick up where you left off.",
-                 font=("Segoe UI", 8), bg=PANEL, fg=MUTED).pack(
-            anchor="w", padx=16, pady=(0, 8))
+        # ---- LEFT panel: instances ----
+        self.left = tk.Frame(self, bg="#06101e")
+        self.left.place(x=24, y=86, width=250, relheight=1.0, height=-180)
+
+        tk.Label(self.left, text="INSTANCES", font=("Segoe UI", 10, "bold"),
+                 bg="#06101e", fg=ACCENT).pack(anchor="w", pady=(0, 2))
+        tk.Label(self.left, text="Pick up where you left off.",
+                 font=("Segoe UI", 8), bg="#06101e", fg=TEXT_MUTED).pack(
+            anchor="w", pady=(0, 8))
 
         self.inst_list = tk.Listbox(
-            parent, bg="#0a1526", fg=TEXT, selectbackground=ACCENT2,
-            selectforeground="#04121f", relief="flat",
-            font=("Segoe UI", 10), activestyle="none", highlightthickness=0,
-            borderwidth=0)
-        self.inst_list.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+            self.left, bg="#0a1a30", fg=TEXT_MAIN,
+            selectbackground=ACCENT, selectforeground="#04121f",
+            relief="flat", font=("Segoe UI", 10),
+            activestyle="none", highlightthickness=0, borderwidth=0)
+        self.inst_list.pack(fill="both", expand=True, pady=(0, 8))
         self.inst_list.bind("<<ListboxSelect>>", self.on_instance_select)
 
-        btns = tk.Frame(parent, bg=PANEL)
-        btns.pack(fill="x", padx=12, pady=(0, 14))
-        self.mkbtn(btns, "＋ New", self.new_instance).pack(
-            side="left", expand=True, fill="x", padx=(0, 4))
-        self.mkbtn(btns, "✕ Delete", self.delete_instance,
-                   danger=True).pack(side="left", expand=True, fill="x")
+        btns = tk.Frame(self.left, bg="#06101e")
+        btns.pack(fill="x")
+        GlassButton(btns, "＋ New", self.new_instance,
+                    width=118, height=38,
+                    font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 6))
+        GlassButton(btns, "✕ Delete", self.delete_instance,
+                    width=118, height=38,
+                    font=("Segoe UI", 9, "bold")).pack(side="left")
 
-    def mkbtn(self, parent, text, cmd, danger=False):
-        bg = "#3b1420" if danger else PANEL2
-        fg = DANGER if danger else TEXT
-        return tk.Button(parent, text=text, command=cmd, bg=bg, fg=fg,
-                         activebackground=ACCENT2, activeforeground="#04121f",
-                         relief="flat", bd=0, cursor="hand2",
-                         font=("Segoe UI", 9, "bold"), padx=8, pady=6)
+        # ---- RIGHT panel: settings + auth ----
+        self.right = tk.Frame(self, bg="#06101e")
+        self.right.place(relx=1.0, x=-24, y=86, width=280,
+                         anchor="ne", relheight=1.0, height=-180)
 
-    # ========== CENTER ==========
-    def build_center(self, parent):
-        self.big_title = tk.Label(parent, text="No instance selected",
-                                  font=("Segoe UI", 20, "bold"),
-                                  bg=PANEL, fg=TEXT)
-        self.big_title.pack(anchor="w", padx=22, pady=(20, 2))
-        self.subtitle = tk.Label(parent, text="Create or pick an instance.",
-                                 font=("Segoe UI", 10),
-                                 bg=PANEL, fg=MUTED)
-        self.subtitle.pack(anchor="w", padx=22, pady=(0, 16))
+        tk.Label(self.right, text="SETTINGS", font=("Segoe UI", 10, "bold"),
+                 bg="#06101e", fg=ACCENT).pack(anchor="w", pady=(0, 10))
 
-        self.launch_btn = tk.Button(
-            parent, text="▶  PLAY", font=("Segoe UI", 15, "bold"),
-            bg=ACCENT, fg="#04121f", activebackground=ACCENT2,
-            activeforeground="#04121f", relief="flat", bd=0,
-            cursor="hand2", command=self.on_launch)
-        self.launch_btn.pack(fill="x", padx=22, pady=(0, 16), ipady=12)
-
-        tk.Label(parent, text="FPS Booster preset",
-                 font=("Segoe UI", 9, "bold"), bg=PANEL, fg=MUTED).pack(
-            anchor="w", padx=22)
-        preset_row = tk.Frame(parent, bg=PANEL)
-        preset_row.pack(fill="x", padx=22, pady=(6, 14))
-        self.preset_var = tk.StringVar(value=self.cfg["fps_preset"])
-        for label in ("Off", "Balanced", "Ultra", "Auto"):
-            tk.Radiobutton(
-                preset_row, text=label, variable=self.preset_var, value=label,
-                bg=PANEL, fg=TEXT, selectcolor="#0a1526",
-                activebackground=PANEL, activeforeground=ACCENT,
-                font=("Segoe UI", 9), highlightthickness=0
-            ).pack(side="left", padx=(0, 14))
-
-        tk.Label(parent, text="MODS", font=("Segoe UI", 9, "bold"),
-                 bg=PANEL, fg=MUTED).pack(anchor="w", padx=22, pady=(4, 4))
-        self.mods_frame = tk.Frame(parent, bg=PANEL)
-        self.mods_frame.pack(fill="both", expand=True, padx=22, pady=(0, 10))
-        tk.Label(self.mods_frame,
-                 text="Select an instance to manage its mods.",
-                 font=("Segoe UI", 9), bg=PANEL, fg=MUTED).pack(anchor="w")
-
-    # ========== RIGHT ==========
-    def build_right(self, parent):
-        tk.Label(parent, text="SETTINGS", font=("Segoe UI", 10, "bold"),
-                 bg=PANEL, fg=ACCENT).pack(anchor="w", padx=18, pady=(14, 10))
-
-        tk.Label(parent, text="Username", font=("Segoe UI", 9),
-                 bg=PANEL, fg=MUTED).pack(anchor="w", padx=18)
         self.user_var = tk.StringVar(value=self.cfg["username"])
-        tk.Entry(parent, textvariable=self.user_var, bg="#0a1526",
-                 fg=TEXT, insertbackground=ACCENT, relief="flat",
-                 font=("Segoe UI", 9)).pack(fill="x", padx=18, pady=(4, 12))
+        self._field("Username", self.user_var)
 
-        tk.Label(parent, text="Memory (MB)", font=("Segoe UI", 9),
-                 bg=PANEL, fg=MUTED).pack(anchor="w", padx=18)
         self.mem_var = tk.IntVar(value=self.cfg["memory_mb"])
-        tk.Scale(parent, from_=512, to=16384, resolution=256,
-                 orient="horizontal", variable=self.mem_var,
-                 bg=PANEL, fg=TEXT, troughcolor="#0a1526",
-                 highlightthickness=0, showvalue=True,
-                 activebackground=ACCENT).pack(fill="x", padx=18, pady=(2, 12))
+        self._scale("Memory (MB)", self.mem_var, 512, 16384, 256)
 
-        tk.Label(parent, text="Java path", font=("Segoe UI", 9),
-                 bg=PANEL, fg=MUTED).pack(anchor="w", padx=18)
         self.java_var = tk.StringVar(value=self.cfg["java_path"])
-        tk.Entry(parent, textvariable=self.java_var, bg="#0a1526",
-                 fg=TEXT, insertbackground=ACCENT, relief="flat",
-                 font=("Segoe UI", 9)).pack(fill="x", padx=18, pady=(4, 12))
+        self._field("Java path", self.java_var)
 
-        self.mkbtn(parent, "Save settings", self.on_save).pack(
-            fill="x", padx=18, pady=(4, 10))
+        GlassButton(self.right, "Save settings", self.on_save,
+                    width=280, height=40,
+                    font=("Segoe UI", 9, "bold")).pack(pady=(6, 14))
 
-        tk.Frame(parent, bg=PANEL2, height=1).pack(fill="x", padx=18, pady=10)
+        tk.Frame(self.right, bg="#1b3a5c", height=1).pack(fill="x", pady=6)
 
-        tk.Label(parent, text="MICROSOFT ACCOUNT",
-                 font=("Segoe UI", 9, "bold"), bg=PANEL, fg=MUTED).pack(
-            anchor="w", padx=18)
+        tk.Label(self.right, text="MICROSOFT ACCOUNT",
+                 font=("Segoe UI", 10, "bold"),
+                 bg="#06101e", fg=ACCENT).pack(anchor="w", pady=(6, 4))
         self.auth_status = tk.Label(
-            parent,
-            text=("Not signed in.\nYou need to own Minecraft: Java Edition."),
-            font=("Segoe UI", 8), bg=PANEL, fg=MUTED, justify="left")
-        self.auth_status.pack(anchor="w", padx=18, pady=(2, 8))
-        self.signin_btn = self.mkbtn(
-            parent, "Sign in with Microsoft", self.start_sign_in)
-        self.signin_btn.pack(fill="x", padx=18, pady=(0, 14))
+            self.right,
+            text="Not signed in.\nYou need to own Minecraft: Java Edition.",
+            font=("Segoe UI", 8), bg="#06101e", fg=TEXT_MUTED,
+            justify="left")
+        self.auth_status.pack(anchor="w", pady=(0, 8))
+        self.signin_btn = GlassButton(
+            self.right, "Sign in with Microsoft", self.start_sign_in,
+            width=280, height=44, font=("Segoe UI", 10, "bold"))
+        self.signin_btn.pack()
 
-    # ========== instance management ==========
+    def _field(self, label, var):
+        tk.Label(self.right, text=label, font=("Segoe UI", 9),
+                 bg="#06101e", fg=TEXT_MUTED).pack(anchor="w")
+        tk.Entry(self.right, textvariable=var, bg="#0a1a30", fg=TEXT_MAIN,
+                 insertbackground=ACCENT, relief="flat",
+                 font=("Segoe UI", 9)).pack(fill="x", pady=(2, 10))
+
+    def _scale(self, label, var, lo, hi, step):
+        tk.Label(self.right, text=label, font=("Segoe UI", 9),
+                 bg="#06101e", fg=TEXT_MUTED).pack(anchor="w")
+        tk.Scale(self.right, from_=lo, to=hi, resolution=step,
+                 orient="horizontal", variable=var,
+                 bg="#06101e", fg=TEXT_MAIN, troughcolor="#0a1a30",
+                 highlightthickness=0, showvalue=True,
+                 activebackground=ACCENT).pack(fill="x", pady=(2, 10))
+
+    # ---------- instance management ----------
     def refresh_instances(self):
         self.inst_list.delete(0, "end")
         names = list(self.cfg["instances"].keys())
@@ -264,22 +479,23 @@ class HydroLauncher(tk.Tk):
     def new_instance(self):
         dlg = tk.Toplevel(self)
         dlg.title("New Hydro instance")
-        dlg.configure(bg=BG)
-        dlg.geometry("440x300")
+        dlg.configure(bg="#0a1a30")
+        dlg.geometry("420x300")
         dlg.resizable(False, False)
         dlg.transient(self); dlg.grab_set()
 
         tk.Label(dlg, text="Create instance", font=("Segoe UI", 13, "bold"),
-                 bg=BG, fg=TEXT).pack(anchor="w", padx=20, pady=(18, 4))
+                 bg="#0a1a30", fg=TEXT_MAIN).pack(anchor="w", padx=20,
+                                                 pady=(18, 4))
         tk.Label(dlg, text="Name", font=("Segoe UI", 9),
-                 bg=BG, fg=MUTED).pack(anchor="w", padx=20)
+                 bg="#0a1a30", fg=TEXT_MUTED).pack(anchor="w", padx=20)
         name_var = tk.StringVar(value=f"Hydro-{len(self.cfg['instances'])+1}")
-        tk.Entry(dlg, textvariable=name_var, bg="#0a1526", fg=TEXT,
+        tk.Entry(dlg, textvariable=name_var, bg="#06101e", fg=TEXT_MAIN,
                  insertbackground=ACCENT, relief="flat",
                  font=("Segoe UI", 10)).pack(fill="x", padx=20, pady=(4, 10))
 
         tk.Label(dlg, text="Minecraft version", font=("Segoe UI", 9),
-                 bg=BG, fg=MUTED).pack(anchor="w", padx=20)
+                 bg="#0a1a30", fg=TEXT_MUTED).pack(anchor="w", padx=20)
         ver_var = tk.StringVar(value="1.21.4")
         versions = self.version_list() or [
             "1.21.4", "1.20.6", "1.20.4", "1.19.4", "1.18.2", "1.16.5"
@@ -288,7 +504,7 @@ class HydroLauncher(tk.Tk):
                      state="readonly").pack(fill="x", padx=20, pady=(4, 10))
 
         tk.Label(dlg, text="Loader", font=("Segoe UI", 9),
-                 bg=BG, fg=MUTED).pack(anchor="w", padx=20)
+                 bg="#0a1a30", fg=TEXT_MUTED).pack(anchor="w", padx=20)
         loader_var = tk.StringVar(value="Fabric")
         ttk.Combobox(dlg, textvariable=loader_var,
                      values=["Fabric", "Vanilla"],
@@ -314,9 +530,10 @@ class HydroLauncher(tk.Tk):
             dlg.destroy()
             self.set_status(f"Created instance '{name}'.", SUCCESS)
 
-        self.mkbtn(dlg, "Create", create).pack(fill="x", padx=20)
+        GlassButton(dlg, "Create", create, width=380, height=44,
+                    font=("Segoe UI", 10, "bold")).pack(padx=20, pady=6)
         dlg.update_idletasks()
-        dlg.geometry(f"+{self.winfo_rootx()+260}+{self.winfo_rooty()+160}")
+        dlg.geometry(f"+{self.winfo_rootx()+340}+{self.winfo_rooty()+200}")
 
     def delete_instance(self):
         if not self.selected_instance:
@@ -348,63 +565,12 @@ class HydroLauncher(tk.Tk):
             text=f"{inst['loader']}  •  {inst['version']}  •  "
                  f"{len(inst['mods'])} mods  •  preset {inst['preset']}")
         self.preset_var.set(inst.get("preset", "Balanced"))
-        self.render_mods()
 
-    # ========== mods ==========
-    def render_mods(self):
-        for w in self.mods_frame.winfo_children():
-            w.destroy()
-        if not self.selected_instance:
-            tk.Label(self.mods_frame,
-                     text="Select an instance to manage its mods.",
-                     font=("Segoe UI", 9), bg=PANEL, fg=MUTED).pack(anchor="w")
-            return
-        inst = self.cfg["instances"][self.selected_instance]
-        if not inst["mods"]:
-            tk.Label(self.mods_frame,
-                     text="No mods yet. Hydro ships with performance mods\n"
-                          "like Sodium, Lithium, FerriteCore, Iris.",
-                     font=("Segoe UI", 9), bg=PANEL, fg=MUTED,
-                     justify="left").pack(anchor="w")
-            self.mkbtn(self.mods_frame, "＋ Add default performance mods",
-                       self.add_default_mods).pack(anchor="w", pady=(8, 0))
-            return
-        for m in inst["mods"]:
-            row = tk.Frame(self.mods_frame, bg=PANEL)
-            row.pack(fill="x", pady=2)
-            var = tk.BooleanVar(value=m.get("enabled", True))
-            def toggle(m=m, var=var):
-                m["enabled"] = var.get()
-                self.save_config()
-            tk.Checkbutton(row, text=m["name"], variable=var,
-                           command=toggle, bg=PANEL, fg=TEXT,
-                           selectcolor="#0a1526", activebackground=PANEL,
-                           activeforeground=ACCENT,
-                           highlightthickness=0, font=("Segoe UI", 9)).pack(
-                side="left")
-
-    def add_default_mods(self):
-        if not self.selected_instance:
-            return
-        self.cfg["instances"][self.selected_instance]["mods"] = [
-            {"name": "Sodium", "enabled": True},
-            {"name": "Lithium", "enabled": True},
-            {"name": "FerriteCore", "enabled": True},
-            {"name": "ImmediatelyFast", "enabled": True},
-            {"name": "EntityCulling", "enabled": True},
-            {"name": "Dynamic FPS", "enabled": True},
-            {"name": "Iris (shaders)", "enabled": False},
-        ]
-        self.save_config()
-        self.render_mods()
-        self.on_instance_select()
-        self.set_status("Added default performance mods.", SUCCESS)
-
-    # ========== auth ==========
+    # ---------- auth ----------
     def start_sign_in(self):
         if self._installing:
             return
-        self.signin_btn.configure(state="disabled")
+        self.signin_btn.set_state("disabled")
         self.set_status("Starting Microsoft sign-in…", ACCENT)
 
         def worker():
@@ -414,7 +580,7 @@ class HydroLauncher(tk.Tk):
                 result = hydro_auth.full_sign_in(progress=on_code)
                 self.cfg["account"] = result
                 self.save_config()
-                self.after(0, lambda: self._signed_in(result))
+                self.after(0, lambda: self._show_signed_in(result))
             except Exception as e:
                 self.after(0, lambda: self._sign_in_failed(str(e)))
 
@@ -426,23 +592,23 @@ class HydroLauncher(tk.Tk):
             fg=ACCENT)
         self.set_status("Waiting for Microsoft sign-in…", ACCENT)
         try:
-            self.clipboard_clear()
-            self.clipboard_append(code)
+            self.clipboard_clear(); self.clipboard_append(code)
         except Exception:
             pass
 
-    def _signed_in(self, acct):
+    def _show_signed_in(self, acct):
         self.user_var.set(acct["username"])
         self.auth_status.config(
             text=f"Signed in as {acct['username']}\nUUID: {acct['uuid']}",
             fg=SUCCESS)
-        self.signin_btn.configure(state="normal", text="Sign out",
-                                  command=self.sign_out)
+        self.signin_btn.set_state("normal")
+        self.signin_btn.set_text("Sign out")
+        self.signin_btn._command = self.sign_out
         self.set_status(f"Signed in as {acct['username']}.", SUCCESS)
 
     def _sign_in_failed(self, err):
         self.auth_status.config(text=f"Sign-in failed:\n{err}", fg=DANGER)
-        self.signin_btn.configure(state="normal")
+        self.signin_btn.set_state("normal")
         self.set_status("Microsoft sign-in failed.", DANGER)
 
     def sign_out(self):
@@ -451,12 +617,13 @@ class HydroLauncher(tk.Tk):
         self.user_var.set("Player")
         self.auth_status.config(
             text="Not signed in.\nYou need to own Minecraft: Java Edition.",
-            fg=MUTED)
-        self.signin_btn.configure(state="normal", text="Sign in with Microsoft",
-                                  command=self.start_sign_in)
+            fg=TEXT_MUTED)
+        self.signin_btn.set_state("normal")
+        self.signin_btn.set_text("Sign in with Microsoft")
+        self.signin_btn._command = self.start_sign_in
         self.set_status("Signed out.")
 
-    # ========== launch ==========
+    # ---------- launch ----------
     def on_launch(self):
         if self._installing:
             return
@@ -470,7 +637,8 @@ class HydroLauncher(tk.Tk):
         inst = self.cfg["instances"][self.selected_instance]
         self._installing = True
         self.set_status(f"Preparing {self.selected_instance}…", ACCENT)
-        self.launch_btn.configure(state="disabled", text="⏳  LAUNCHING…")
+        self.play_btn.set_state("disabled")
+        self.play_btn.set_text("⏳  LAUNCHING…")
         threading.Thread(target=self._launch_worker, args=(inst,),
                          daemon=True).start()
 
@@ -483,12 +651,11 @@ class HydroLauncher(tk.Tk):
                 base = os.path.basename(path)
                 self.after(0, self.set_status,
                            f"{'Cached' if skipped else 'Downloaded'}: {base}",
-                           MUTED)
+                           TEXT_MUTED)
 
             self.after(0, self.set_status, "Installing base version…", ACCENT)
             base_vj = VersionInstaller(inst_dir, inst["version"]).install(prog)
 
-            # Fabric overlay
             vj = base_vj
             if inst["loader"] == "Fabric":
                 self.after(0, self.set_status, "Installing Fabric loader…",
@@ -497,10 +664,8 @@ class HydroLauncher(tk.Tk):
                                            "latest", prog)
                 merged = json.loads(json.dumps(base_vj))
                 merged["mainClass"] = fabric_vj["mainClass"]
-                merged["libraries"] = (
-                    base_vj.get("libraries", []) +
-                    fabric_vj.get("libraries", [])
-                )
+                merged["libraries"] = (base_vj.get("libraries", []) +
+                                       fabric_vj.get("libraries", []))
                 merged["arguments"] = base_vj.get("arguments", {})
                 vj = merged
 
@@ -517,22 +682,20 @@ class HydroLauncher(tk.Tk):
                     p = os.path.join(lib_dir, a["path"])
                     if os.path.exists(p):
                         cp.append(p)
-            cp.append(os.path.join(inst_dir, "versions",
-                                   inst["version"],
+            cp.append(os.path.join(inst_dir, "versions", inst["version"],
                                    f"{inst['version']}.jar"))
             classpath = os.pathsep.join(cp)
 
             run_dir = os.path.join(inst_dir, "run")
             os.makedirs(run_dir, exist_ok=True)
             assets_dir = os.path.join(inst_dir, "assets")
-            asset_index = vj["assetIndex"]["id"]
 
             subs = {
                 "auth_player_name":  acct["username"],
                 "version_name":      inst["version"],
                 "game_directory":    run_dir,
                 "assets_root":       assets_dir,
-                "assets_index_name": asset_index,
+                "assets_index_name": vj["assetIndex"]["id"],
                 "version_type":      vj.get("type", "release"),
                 "classpath":         classpath,
                 "natives_directory": natives,
@@ -563,22 +726,21 @@ class HydroLauncher(tk.Tk):
             jvm_args = []
             for a in vj.get("arguments", {}).get("jvm", []):
                 jvm_args += expand(a)
-
             game_args = []
             for a in vj.get("arguments", {}).get("game", []):
                 game_args += expand(a)
 
             mem = int(self.mem_var.get())
-            preset = self.preset_var.get()
+            preset = self.preset_var.get() if hasattr(self, "preset_var") \
+                     else "Balanced"
             base_jvm = [f"-Xmx{mem}M", f"-Xms{mem//2}M",
                         "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled",
                         "-XX:MaxGCPauseMillis=200"]
             if preset == "Ultra":
                 base_jvm += ["-XX:+UseZGC"]
 
-            main_class = vj["mainClass"]
             cmd = ([self.java_var.get()] + base_jvm +
-                   jvm_args + [main_class] + game_args)
+                   jvm_args + [vj["mainClass"]] + game_args)
 
             self.after(0, self.set_status, "Starting Minecraft…", ACCENT)
             proc = subprocess.Popen(
@@ -597,10 +759,12 @@ class HydroLauncher(tk.Tk):
             self.after(0, self.set_status, f"Launch error: {e}", DANGER)
         finally:
             self._installing = False
-            self.after(0, lambda: self.launch_btn.configure(
-                state="normal", text="▶  PLAY"))
+            self.after(0, lambda: (
+                self.play_btn.set_state("normal"),
+                self.play_btn.set_text("▶   PLAY"),
+            ))
 
-    # ========== manifest ==========
+    # ---------- manifest ----------
     def fetch_manifest_async(self):
         threading.Thread(target=self._fetch_manifest, daemon=True).start()
 
@@ -621,19 +785,15 @@ class HydroLauncher(tk.Tk):
         return [v["id"] for v in self.manifest["versions"]
                 if v["type"] == "release"][:40]
 
-    # ========== helpers ==========
+    # ---------- helpers ----------
     def on_save(self):
         self.cfg["username"] = self.user_var.get().strip() or "Player"
         self.cfg["memory_mb"] = int(self.mem_var.get())
         self.cfg["java_path"] = self.java_var.get()
-        self.cfg["fps_preset"] = self.preset_var.get()
-        if self.selected_instance:
-            self.cfg["instances"][self.selected_instance]["preset"] = \
-                self.preset_var.get()
         self.save_config()
         self.set_status("Settings saved.", SUCCESS)
 
-    def set_status(self, msg, color=MUTED):
+    def set_status(self, msg, color=TEXT_MUTED):
         self.status_var.set(msg)
         self.status_label.configure(fg=color)
 
