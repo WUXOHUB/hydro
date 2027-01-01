@@ -461,4 +461,183 @@ class HydroLauncher(tk.Tk):
         if self._installing:
             return
         if not self.selected_instance:
-            messagebox.showinfo("Hydro", "Create an instance first
+            messagebox.showinfo("Hydro", "Create an instance first.")
+            return
+        if not self.cfg.get("account"):
+            messagebox.showwarning(
+                "Hydro", "Sign in with Microsoft first — online play needs it.")
+            return
+        inst = self.cfg["instances"][self.selected_instance]
+        self._installing = True
+        self.set_status(f"Preparing {self.selected_instance}…", ACCENT)
+        self.launch_btn.configure(state="disabled", text="⏳  LAUNCHING…")
+        threading.Thread(target=self._launch_worker, args=(inst,),
+                         daemon=True).start()
+
+    def _launch_worker(self, inst):
+        try:
+            inst_dir = inst["dir"]
+            acct = self.cfg["account"]
+
+            def prog(path, skipped):
+                base = os.path.basename(path)
+                self.after(0, self.set_status,
+                           f"{'Cached' if skipped else 'Downloaded'}: {base}",
+                           MUTED)
+
+            self.after(0, self.set_status, "Installing base version…", ACCENT)
+            base_vj = VersionInstaller(inst_dir, inst["version"]).install(prog)
+
+            # Fabric overlay
+            vj = base_vj
+            if inst["loader"] == "Fabric":
+                self.after(0, self.set_status, "Installing Fabric loader…",
+                           ACCENT)
+                fabric_vj = install_fabric(inst_dir, inst["version"],
+                                           "latest", prog)
+                merged = json.loads(json.dumps(base_vj))
+                merged["mainClass"] = fabric_vj["mainClass"]
+                merged["libraries"] = (
+                    base_vj.get("libraries", []) +
+                    fabric_vj.get("libraries", [])
+                )
+                merged["arguments"] = base_vj.get("arguments", {})
+                vj = merged
+
+            lib_dir = os.path.join(inst_dir, "libraries")
+            natives = extract_natives(
+                vj, lib_dir,
+                os.path.join(inst_dir, "natives", current_platform()),
+                current_platform())
+
+            cp = []
+            for lib in vj.get("libraries", []):
+                a = lib.get("downloads", {}).get("artifact")
+                if a:
+                    p = os.path.join(lib_dir, a["path"])
+                    if os.path.exists(p):
+                        cp.append(p)
+            cp.append(os.path.join(inst_dir, "versions",
+                                   inst["version"],
+                                   f"{inst['version']}.jar"))
+            classpath = os.pathsep.join(cp)
+
+            run_dir = os.path.join(inst_dir, "run")
+            os.makedirs(run_dir, exist_ok=True)
+            assets_dir = os.path.join(inst_dir, "assets")
+            asset_index = vj["assetIndex"]["id"]
+
+            subs = {
+                "auth_player_name":  acct["username"],
+                "version_name":      inst["version"],
+                "game_directory":    run_dir,
+                "assets_root":       assets_dir,
+                "assets_index_name": asset_index,
+                "version_type":      vj.get("type", "release"),
+                "classpath":         classpath,
+                "natives_directory": natives,
+                "launcher_name":     "HydroClient",
+                "launcher_version":  VERSION,
+                "auth_uuid":         acct["uuid"],
+                "auth_access_token": acct["access_token"],
+                "auth_session":      acct["access_token"],
+                "user_type":         "msa",
+                "user_properties":   "{}",
+            }
+
+            def sub(s):
+                for k, v in subs.items():
+                    s = s.replace("${" + k + "}", str(v))
+                return s
+
+            def expand(entry):
+                if isinstance(entry, str):
+                    return [sub(entry)]
+                if isinstance(entry, dict):
+                    val = entry.get("value", [])
+                    if isinstance(val, str):
+                        val = [val]
+                    return [sub(x) for x in val]
+                return []
+
+            jvm_args = []
+            for a in vj.get("arguments", {}).get("jvm", []):
+                jvm_args += expand(a)
+
+            game_args = []
+            for a in vj.get("arguments", {}).get("game", []):
+                game_args += expand(a)
+
+            mem = int(self.mem_var.get())
+            preset = self.preset_var.get()
+            base_jvm = [f"-Xmx{mem}M", f"-Xms{mem//2}M",
+                        "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled",
+                        "-XX:MaxGCPauseMillis=200"]
+            if preset == "Ultra":
+                base_jvm += ["-XX:+UseZGC"]
+
+            main_class = vj["mainClass"]
+            cmd = ([self.java_var.get()] + base_jvm +
+                   jvm_args + [main_class] + game_args)
+
+            self.after(0, self.set_status, "Starting Minecraft…", ACCENT)
+            proc = subprocess.Popen(
+                cmd, cwd=run_dir,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1)
+            self.after(0, self.set_status,
+                       f"Game running (PID {proc.pid}).", SUCCESS)
+            for line in proc.stdout:
+                print(line, end="")
+            rc = proc.wait()
+            self.after(0, self.set_status,
+                       f"Game exited (code {rc}).",
+                       SUCCESS if rc == 0 else DANGER)
+        except Exception as e:
+            self.after(0, self.set_status, f"Launch error: {e}", DANGER)
+        finally:
+            self._installing = False
+            self.after(0, lambda: self.launch_btn.configure(
+                state="normal", text="▶  PLAY"))
+
+    # ========== manifest ==========
+    def fetch_manifest_async(self):
+        threading.Thread(target=self._fetch_manifest, daemon=True).start()
+
+    def _fetch_manifest(self):
+        try:
+            from hydro_versions import MANIFEST_URL, fetch_json
+            self.manifest = fetch_json(MANIFEST_URL)
+            self.after(0, self.set_status,
+                       f"Version manifest loaded "
+                       f"({len(self.manifest['versions'])} versions).", SUCCESS)
+        except Exception as e:
+            self.after(0, self.set_status,
+                       f"Manifest fetch failed: {e}", WARN)
+
+    def version_list(self):
+        if not self.manifest:
+            return None
+        return [v["id"] for v in self.manifest["versions"]
+                if v["type"] == "release"][:40]
+
+    # ========== helpers ==========
+    def on_save(self):
+        self.cfg["username"] = self.user_var.get().strip() or "Player"
+        self.cfg["memory_mb"] = int(self.mem_var.get())
+        self.cfg["java_path"] = self.java_var.get()
+        self.cfg["fps_preset"] = self.preset_var.get()
+        if self.selected_instance:
+            self.cfg["instances"][self.selected_instance]["preset"] = \
+                self.preset_var.get()
+        self.save_config()
+        self.set_status("Settings saved.", SUCCESS)
+
+    def set_status(self, msg, color=MUTED):
+        self.status_var.set(msg)
+        self.status_label.configure(fg=color)
+
+
+if __name__ == "__main__":
+    app = HydroLauncher()
+    app.mainloop()
