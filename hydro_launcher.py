@@ -20,9 +20,6 @@ CONFIG_FILE   = "hydro_config.json"
 BASE_DIR      = os.path.join(os.path.expanduser("~"), ".hydroclient")
 INSTANCES_DIR = os.path.join(BASE_DIR, "instances")
 
-# Palette
-BG_DARK     = (4, 12, 24)
-BG_MID      = (10, 26, 46)
 TEXT_MAIN   = "#f3fbff"
 TEXT_SOFT   = "#cfe6f7"
 TEXT_MUTED  = "#8fb4d6"
@@ -42,9 +39,6 @@ DEFAULT_CONFIG = {
 }
 
 
-# ============================================================
-#  iOS LIQUID GLASS RENDERER
-# ============================================================
 def make_glass_pill(width, height, backdrop_crop=None,
                     tint=(255, 255, 255), tint_alpha=42,
                     blur_radius=14, active=False, pressed=False,
@@ -111,9 +105,6 @@ def make_glass_pill(width, height, backdrop_crop=None,
     return final.resize((width, height), Image.LANCZOS)
 
 
-# ============================================================
-#  GLASS BUTTON — Canvas-based, safe attribute names (_bw/_bh)
-# ============================================================
 class GlassButton(tk.Canvas):
     def __init__(self, parent, text, command=None, w=160, h=46,
                  font=("Segoe UI", 10, "bold"), style="glass",
@@ -122,8 +113,8 @@ class GlassButton(tk.Canvas):
                          highlightthickness=0, bg="#061222", **kw)
         self._text = text
         self._command = command
-        self._bw = w          # NEVER use self._w (clashes with tk.Misc internals)
-        self._bh = h          # NEVER use self._h
+        self._bw = w
+        self._bh = h
         self._font = font
         self._style = style
         self._backdrop_getter = backdrop_getter
@@ -195,9 +186,6 @@ class GlassButton(tk.Canvas):
                          justify="center")
 
 
-# ============================================================
-#  ANIMATED WATERFALL BACKDROP
-# ============================================================
 class Backdrop(tk.Canvas):
     def __init__(self, parent, **kw):
         super().__init__(parent, bd=0, highlightthickness=0,
@@ -326,9 +314,6 @@ class Backdrop(tk.Canvas):
         return self._pil.crop((x0, y0, x1, y1))
 
 
-# ============================================================
-#  MAIN WINDOW
-# ============================================================
 class HydroLauncher(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -346,7 +331,6 @@ class HydroLauncher(tk.Tk):
 
         self.bg = Backdrop(self)
         self.bg.place(x=0, y=0, relwidth=1, relheight=1)
-
         self._glass_buttons = []
 
         self._build_topbar()
@@ -362,7 +346,6 @@ class HydroLauncher(tk.Tk):
 
         self.bind("<Configure>", lambda e: self._refresh_glass())
 
-    # ---------- config ----------
     def load_config(self):
         if os.path.exists(CONFIG_FILE):
             try:
@@ -396,7 +379,6 @@ class HydroLauncher(tk.Tk):
         self._glass_buttons.append(b)
         return b
 
-    # ---------- TOP BAR ----------
     def _build_topbar(self):
         self.topbar = tk.Frame(self, bg="#061222")
         self.topbar.place(x=18, y=14, relwidth=1.0, width=-36, height=44)
@@ -421,9 +403,8 @@ class HydroLauncher(tk.Tk):
             font=("Segoe UI", 9, "bold"), style="golden")
         self.plus_btn.pack(side="left", padx=6)
 
-        self.coins = tk.Label(right, text="◉  0", font=("Segoe UI", 9, "bold"),
-                              bg="#061222", fg=TEXT_MAIN)
-        self.coins.pack(side="left", padx=8)
+        tk.Label(right, text="◉  0", font=("Segoe UI", 9, "bold"),
+                 bg="#061222", fg=TEXT_MAIN).pack(side="left", padx=8)
 
         self.avatar = tk.Label(right, text="👤", font=("Segoe UI Emoji", 13),
                                bg="#0c223a", fg=TEXT_MAIN, width=2, height=1)
@@ -432,11 +413,11 @@ class HydroLauncher(tk.Tk):
         for sym, fn in (("—", self.iconify),
                         ("▢", self._toggle_max),
                         ("✕", self.destroy)):
-            b = tk.Button(right, text=sym, command=fn, bg="#061222",
-                          fg=TEXT_SOFT, activebackground="#12314f",
-                          activeforeground="#fff", bd=0, relief="flat",
-                          font=("Segoe UI", 11), cursor="hand2", width=3)
-            b.pack(side="left", padx=1)
+            tk.Button(right, text=sym, command=fn, bg="#061222",
+                      fg=TEXT_SOFT, activebackground="#12314f",
+                      activeforeground="#fff", bd=0, relief="flat",
+                      font=("Segoe UI", 11), cursor="hand2",
+                      width=3).pack(side="left", padx=1)
 
     def _toggle_max(self):
         try:
@@ -444,7 +425,6 @@ class HydroLauncher(tk.Tk):
         except Exception:
             pass
 
-    # ---------- HERO ----------
     def _build_hero(self):
         self.hero = tk.Frame(self, bg="#061222")
         self.hero.place(relx=0.5, rely=0.40, anchor="center")
@@ -481,13 +461,13 @@ class HydroLauncher(tk.Tk):
                                      bg="#061222", fg=TEXT_MUTED)
         self.status_label.pack(pady=(16, 0))
 
-    # ---------- PANELS ----------
     def _build_panels(self):
         self.left_panel = tk.Frame(self, bg="#061222")
         self.left_panel.place(x=22, y=84, width=250,
                               relheight=1.0, height=-190)
 
-        tk.Label(self.left_panel, text="INSTANCES", font=("Segoe UI", 9, "bold"),
+        tk.Label(self.left_panel, text="INSTANCES",
+                 font=("Segoe UI", 9, "bold"),
                  bg="#061222", fg=ACCENT).pack(anchor="w", pady=(0, 4))
 
         self.inst_list = tk.Listbox(
@@ -511,7 +491,8 @@ class HydroLauncher(tk.Tk):
         self.right_panel.place(relx=1.0, x=-22, y=84, width=280, anchor="ne",
                                relheight=1.0, height=-190)
 
-        tk.Label(self.right_panel, text="SETTINGS", font=("Segoe UI", 9, "bold"),
+        tk.Label(self.right_panel, text="SETTINGS",
+                 font=("Segoe UI", 9, "bold"),
                  bg="#061222", fg=ACCENT).pack(anchor="w", pady=(0, 8))
 
         self.user_var = tk.StringVar(value=self.cfg["username"])
@@ -551,8 +532,8 @@ class HydroLauncher(tk.Tk):
     def _field(self, label, var):
         tk.Label(self.right_panel, text=label, font=("Segoe UI", 9),
                  bg="#061222", fg=TEXT_MUTED).pack(anchor="w")
-        tk.Entry(self.right_panel, textvariable=var, bg="#0c223a", fg=TEXT_MAIN,
-                 insertbackground=ACCENT, relief="flat",
+        tk.Entry(self.right_panel, textvariable=var, bg="#0c223a",
+                 fg=TEXT_MAIN, insertbackground=ACCENT, relief="flat",
                  font=("Segoe UI", 9)).pack(fill="x", pady=(2, 10))
 
     def _scale(self, label, var, lo, hi, step):
@@ -564,11 +545,9 @@ class HydroLauncher(tk.Tk):
                  highlightthickness=0, showvalue=True,
                  activebackground=ACCENT).pack(fill="x", pady=(2, 10))
 
-    # ---------- DOCK ----------
     def _build_dock(self):
         dock = tk.Frame(self, bg="#061222")
         dock.place(relx=0.5, rely=1.0, y=-18, anchor="s")
-
         self.dock_btns = {}
         items = [
             ("🏠", "Home", lambda: self.set_view("home")),
@@ -605,7 +584,6 @@ class HydroLauncher(tk.Tk):
     def open_options(self):
         self.set_view("settings" if self._view != "settings" else "home")
 
-    # ---------- instance management ----------
     def refresh_instances(self):
         self.inst_list.delete(0, "end")
         names = list(self.cfg["instances"].keys())
@@ -716,7 +694,6 @@ class HydroLauncher(tk.Tk):
                  f"{len(inst['mods'])} mods. Played just now.")
         self._refresh_glass()
 
-    # ---------- auth ----------
     def start_sign_in(self):
         if self._installing:
             return
@@ -749,10 +726,12 @@ class HydroLauncher(tk.Tk):
                  bg="#08182c", fg=TEXT_MAIN).pack(pady=(16, 4))
         tk.Label(top, text=f"Go to:\n{uri}", font=("Segoe UI", 9),
                  bg="#08182c", fg=TEXT_SOFT).pack()
-        code_lbl = tk.Label(top, text=user_code, font=("Consolas", 22, "bold"),
+        code_lbl = tk.Label(top, text=user_code,
+                            font=("Consolas", 22, "bold"),
                             bg="#08182c", fg=ACCENT)
         code_lbl.pack(pady=10)
-        tk.Label(top, text="Code copied to clipboard. Waiting for approval…",
+        tk.Label(top,
+                 text="Code copied to clipboard. Waiting for approval…",
                  font=("Segoe UI", 8), bg="#08182c", fg=TEXT_MUTED).pack()
 
         def copy_code():
@@ -774,3 +753,206 @@ class HydroLauncher(tk.Tk):
             text=f"Signed in as {acct['username']}\nUUID: {acct['uuid']}",
             fg=SUCCESS)
         self.signin_btn.set_state("normal")
+        self.signin_btn.set_text("Sign out")
+        self.signin_btn._command = self.sign_out
+        if hasattr(self, "_auth_dialog") and \
+                self._auth_dialog.winfo_exists():
+            self._auth_dialog.destroy()
+        self.set_status(f"Signed in as {acct['username']}.", SUCCESS)
+
+    def _sign_in_failed(self, err):
+        self.auth_status.config(text=f"Sign-in failed:\n{err}", fg=DANGER)
+        self.signin_btn.set_state("normal")
+        self.signin_btn.set_text("Sign in with Microsoft")
+        self.signin_btn._command = self.start_sign_in
+        if hasattr(self, "_auth_dialog") and \
+                self._auth_dialog.winfo_exists():
+            self._auth_dialog.destroy()
+        self.set_status("Microsoft sign-in failed.", DANGER)
+
+    def sign_out(self):
+        self.cfg["account"] = None
+        self.save_config()
+        self.user_var.set("Player")
+        self.auth_status.config(
+            text="Not signed in.\nSign in with your Microsoft account.",
+            fg=TEXT_MUTED)
+        self.signin_btn.set_state("normal")
+        self.signin_btn.set_text("Sign in with Microsoft")
+        self.signin_btn._command = self.start_sign_in
+        self.set_status("Signed out.")
+
+    def on_launch(self):
+        if self._installing:
+            return
+        if not self.selected_instance:
+            messagebox.showinfo("Hydro", "Create or pick an instance first.")
+            return
+        if not self.cfg.get("account"):
+            messagebox.showwarning(
+                "Hydro",
+                "Sign in with Microsoft first — online play needs it.")
+            return
+        inst = self.cfg["instances"][self.selected_instance]
+        self._installing = True
+        self.set_status(f"Preparing {self.selected_instance}…", ACCENT)
+        self.play_btn.set_state("disabled")
+        self.play_btn.set_text("⏳  LAUNCHING…")
+        threading.Thread(target=self._launch_worker, args=(inst,),
+                         daemon=True).start()
+
+    def _launch_worker(self, inst):
+        try:
+            inst_dir = inst["dir"]
+            acct = self.cfg["account"]
+
+            def prog(path, skipped):
+                base = os.path.basename(path)
+                self.after(
+                    0, self.set_status,
+                    f"{'Cached' if skipped else 'Downloaded'}: {base}",
+                    TEXT_MUTED)
+
+            self.after(0, self.set_status, "Installing base version…", ACCENT)
+            base_vj = VersionInstaller(inst_dir, inst["version"]).install(prog)
+
+            vj = base_vj
+            if inst["loader"] == "Fabric":
+                self.after(0, self.set_status, "Installing Fabric loader…",
+                           ACCENT)
+                fabric_vj = install_fabric(inst_dir, inst["version"],
+                                           "latest", prog)
+                merged = json.loads(json.dumps(base_vj))
+                merged["mainClass"] = fabric_vj["mainClass"]
+                merged["libraries"] = (base_vj.get("libraries", []) +
+                                       fabric_vj.get("libraries", []))
+                merged["arguments"] = base_vj.get("arguments", {})
+                vj = merged
+
+            lib_dir = os.path.join(inst_dir, "libraries")
+            natives = extract_natives(
+                vj, lib_dir,
+                os.path.join(inst_dir, "natives", current_platform()),
+                current_platform())
+
+            cp = []
+            for lib in vj.get("libraries", []):
+                a = lib.get("downloads", {}).get("artifact")
+                if a:
+                    p = os.path.join(lib_dir, a["path"])
+                    if os.path.exists(p):
+                        cp.append(p)
+            cp.append(os.path.join(inst_dir, "versions", inst["version"],
+                                   f"{inst['version']}.jar"))
+            classpath = os.pathsep.join(cp)
+
+            run_dir = os.path.join(inst_dir, "run")
+            os.makedirs(run_dir, exist_ok=True)
+            assets_dir = os.path.join(inst_dir, "assets")
+
+            subs = {
+                "auth_player_name":  acct["username"],
+                "version_name":      inst["version"],
+                "game_directory":    run_dir,
+                "assets_root":       assets_dir,
+                "assets_index_name": vj["assetIndex"]["id"],
+                "version_type":      vj.get("type", "release"),
+                "classpath":         classpath,
+                "natives_directory": natives,
+                "launcher_name":     "HydroClient",
+                "launcher_version":  VERSION,
+                "auth_uuid":         acct["uuid"],
+                "auth_access_token": acct["access_token"],
+                "auth_session":      acct["access_token"],
+                "user_type":         "msa",
+                "user_properties":   "{}",
+            }
+
+            def sub(s):
+                for k, v in subs.items():
+                    s = s.replace("${" + k + "}", str(v))
+                return s
+
+            def expand(entry):
+                if isinstance(entry, str):
+                    return [sub(entry)]
+                if isinstance(entry, dict):
+                    val = entry.get("value", [])
+                    if isinstance(val, str):
+                        val = [val]
+                    return [sub(x) for x in val]
+                return []
+
+            jvm_args = []
+            for a in vj.get("arguments", {}).get("jvm", []):
+                jvm_args += expand(a)
+            game_args = []
+            for a in vj.get("arguments", {}).get("game", []):
+                game_args += expand(a)
+
+            mem = int(self.mem_var.get())
+            base_jvm = [f"-Xmx{mem}M", f"-Xms{mem//2}M",
+                        "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled",
+                        "-XX:MaxGCPauseMillis=200"]
+
+            cmd = ([self.java_var.get()] + base_jvm +
+                   jvm_args + [vj["mainClass"]] + game_args)
+
+            self.after(0, self.set_status, "Starting Minecraft…", ACCENT)
+            proc = subprocess.Popen(
+                cmd, cwd=run_dir,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1)
+            self.after(0, self.set_status,
+                       f"Game running (PID {proc.pid}).", SUCCESS)
+            for line in proc.stdout:
+                print(line, end="")
+            rc = proc.wait()
+            self.after(0, self.set_status,
+                       f"Game exited (code {rc}).",
+                       SUCCESS if rc == 0 else DANGER)
+        except Exception as e:
+            self.after(0, self.set_status, f"Launch error: {e}", DANGER)
+        finally:
+            self._installing = False
+            self.after(0, lambda: (
+                self.play_btn.set_state("normal"),
+                self.play_btn.set_text("▶   PLAY"),
+            ))
+
+    def fetch_manifest_async(self):
+        threading.Thread(target=self._fetch_manifest, daemon=True).start()
+
+    def _fetch_manifest(self):
+        try:
+            from hydro_versions import MANIFEST_URL, fetch_json
+            self.manifest = fetch_json(MANIFEST_URL)
+            self.after(0, self.set_status,
+                       f"Version manifest loaded "
+                       f"({len(self.manifest['versions'])} versions).",
+                       SUCCESS)
+        except Exception as e:
+            self.after(0, self.set_status,
+                       f"Manifest fetch failed: {e}", WARN)
+
+    def version_list(self):
+        if not self.manifest:
+            return None
+        return [v["id"] for v in self.manifest["versions"]
+                if v["type"] == "release"][:40]
+
+    def on_save(self):
+        self.cfg["username"] = self.user_var.get().strip() or "Player"
+        self.cfg["memory_mb"] = int(self.mem_var.get())
+        self.cfg["java_path"] = self.java_var.get()
+        self.save_config()
+        self.set_status("Settings saved.", SUCCESS)
+
+    def set_status(self, msg, color=TEXT_MUTED):
+        self.status_var.set(msg)
+        self.status_label.configure(fg=color)
+
+
+if __name__ == "__main__":
+    app = HydroLauncher()
+    app.mainloop()
